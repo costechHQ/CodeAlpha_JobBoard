@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import db from '../db.js';
+import { requireAuth } from '../utils/auth.js';
 import { hashToken, newToken, SESSION_DAYS } from '../utils/token.js';
 import { validateUser } from '../utils/validateUser.js';
 
@@ -13,6 +14,8 @@ const insertUser = db.query(`
 `);
 
 const findLoginUser = db.query('SELECT id, name, email, role, password_hash FROM users WHERE email = ?');
+// logging out means ending the session now: the row stays, but it counts as expired
+const endSession = db.query('UPDATE sessions SET expires_at = ? WHERE token_hash = ?');
 const insertSession = db.query('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)');
 
 // Checked when the email is unknown, so "no such user" takes as long as "wrong password"
@@ -68,6 +71,15 @@ router.post('/api/auth/login', async (req, res) => {
     expires_at: expiresAt,
     user: { id: user.id, name: user.name, email: user.email, role: user.role },
   });
+});
+
+router.post('/api/auth/logout', requireAuth, (req, res) => {
+  endSession.run(new Date().toISOString(), req.tokenHash);
+  res.status(204).end();
+});
+
+router.get('/api/me', requireAuth, (req, res) => {
+  res.json(req.user);
 });
 
 export default router;
