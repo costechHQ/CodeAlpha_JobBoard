@@ -1,0 +1,14 @@
+# dependencies (bun install)
+node_modules
+
+# environment variables
+.env
+.env.*
+
+# sqlite database files
+*.db
+*.db-*
+
+# logs and coverage
+*.log
+coverage
