@@ -5,6 +5,7 @@ import { validateJob, JOB_TYPES } from '../utils/validateJob.js';
 
 const router = Router();
 const PER_PAGE = 10;
+const EDITABLE = ['title', 'company', 'location', 'job_type', 'description', 'salary_min', 'salary_max'];
 
 const insertJob = db.query(`
   INSERT INTO jobs (employer_id, title, company, location, job_type, description, salary_min, salary_max)
@@ -89,6 +90,58 @@ router.get('/api/jobs/:id', (req, res) => {
   }
 
   res.json(job);
+});
+
+const updateJob = db.query(`
+  UPDATE jobs
+  SET title = ?, company = ?, location = ?, job_type = ?, description = ?,
+      salary_min = ?, salary_max = ?, status = ?
+  WHERE id = ?
+  RETURNING *
+`);
+
+// Edit a job, or close it with {"status":"closed"}. Only the employer who posted it may do this.
+router.patch('/api/jobs/:id', requireAuth, requireRole('employer'), (req, res) => {
+  const job = /^\d+$/.test(req.params.id) ? getJob.get(Number(req.params.id)) : null;
+
+  if (!job) {
+    return res.status(404).json({ error: 'Job not found' });
+  }
+  if (job.employer_id !== req.user.id) {
+    return res.status(403).json({ error: 'You can only change jobs you posted' });
+  }
+
+  const body = req.body ?? {};
+  const status = body.status ?? job.status;
+
+  if (!['open', 'closed'].includes(status)) {
+    return res.status(400).json({ error: 'status must be one of: open, closed' });
+  }
+
+  // start from the saved job, then overwrite only the fields that were sent
+  const merged = { ...job };
+  for (const field of EDITABLE) {
+    if (field in body) merged[field] = body[field];
+  }
+
+  const error = validateJob(merged);
+  if (error) {
+    return res.status(400).json({ error });
+  }
+
+  const updated = updateJob.get(
+    merged.title.trim(),
+    merged.company.trim(),
+    merged.location.trim(),
+    merged.job_type,
+    merged.description.trim(),
+    merged.salary_min ?? null,
+    merged.salary_max ?? null,
+    status,
+    job.id,
+  );
+
+  res.json(updated);
 });
 
 export default router;
