@@ -2,6 +2,7 @@ import express from 'express';
 import './db.js';
 import authRouter from './routes/auth.js';
 import jobsRouter from './routes/jobs.js';
+import applicationsRouter from './routes/applications.js';
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -15,6 +16,7 @@ app.get('/health', (req, res) => {
 
 app.use(authRouter);
 app.use(jobsRouter);
+app.use(applicationsRouter);
 
 // express.json() throws on a malformed body: answer with JSON instead of an HTML error page
 app.use((err, req, res, next) => {
