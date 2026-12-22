@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import db from '../db.js';
-import { unlinkSync } from 'node:fs';
+import { readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { requireAuth, requireRole } from '../utils/auth.js';
 import { UPLOAD_DIR, isPdf, readResume, saveResume } from '../utils/resume.js';
@@ -73,7 +73,7 @@ router.get('/api/applications/mine', requireAuth, requireRole('candidate'), (req
 
 const listForJob = db.query(`
   SELECT a.id, a.candidate_id, u.name AS candidate_name, u.email AS candidate_email,
-         a.cover_letter, a.status, a.created_at
+         a.cover_letter, a.resume_file IS NOT NULL AS has_resume, a.status, a.created_at
   FROM applications a
   JOIN users u ON u.id = a.candidate_id
   WHERE a.job_id = ?
@@ -91,7 +91,7 @@ router.get('/api/jobs/:id/applications', requireAuth, requireRole('employer'), (
     return res.status(403).json({ error: 'You can only view applications for jobs you posted' });
   }
 
-  res.json(listForJob.all(job.id));
+  res.json(listForJob.all(job.id).map((row) => ({ ...row, has_resume: row.has_resume === 1 })));
 });
 
 const STATUSES = ['reviewed', 'shortlisted', 'rejected'];
@@ -121,6 +121,42 @@ router.patch('/api/applications/:id', requireAuth, requireRole('employer'), (req
   }
 
   res.json(setStatus.get(status, application.id));
+});
+
+const findResume = db.query(`
+  SELECT a.resume_file, j.employer_id
+  FROM applications a
+  JOIN jobs j ON j.id = a.job_id
+  WHERE a.id = ?
+`);
+
+// the only way to read a resume: the employer who posted the job, nobody else
+router.get('/api/applications/:id/resume', requireAuth, requireRole('employer'), (req, res) => {
+  const application = /^\d+$/.test(req.params.id) ? findResume.get(Number(req.params.id)) : null;
+
+  if (!application) {
+    return res.status(404).json({ error: 'Application not found' });
+  }
+  if (application.employer_id !== req.user.id) {
+    return res.status(403).json({ error: 'You can only download resumes for jobs you posted' });
+  }
+  // same 404 whether there never was a file or the file is gone: the client cannot tell the difference
+  if (!application.resume_file || !/^[0-9a-f-]{36}\.pdf$/.test(application.resume_file)) {
+    return res.status(404).json({ error: 'This application has no resume' });
+  }
+
+  let file;
+  try {
+    file = readFileSync(join(UPLOAD_DIR, application.resume_file));
+  } catch {
+    return res.status(404).json({ error: 'This application has no resume' });
+  }
+
+  res
+    .type('application/pdf')
+    .set('Content-Disposition', `attachment; filename="resume-${req.params.id}.pdf"`)
+    .set('X-Content-Type-Options', 'nosniff')
+    .send(file);
 });
 
 export default router;
