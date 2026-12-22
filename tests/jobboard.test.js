@@ -134,6 +134,14 @@ test('listing jobs supports search, filters and pages, and view returns 404 when
   expect((await send('GET', '/api/jobs?type=bad')).status).toBe(400);
   expect((await send('GET', '/api/jobs?page=0')).status).toBe(400);
 
+  // huge or odd page numbers must be a clear 400, never a 500
+  for (const page of ['1e30', '10001', '9007199254740991', '1.5', '-1', 'abc']) {
+    const res = await send('GET', `/api/jobs?page=${page}`);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain('page must be');
+  }
+  expect((await send('GET', '/api/jobs?page=10000')).status).toBe(200);
+
   expect((await send('GET', '/api/jobs/999999')).status).toBe(404);
   expect((await send('GET', '/api/jobs/abc')).status).toBe(404);
 });

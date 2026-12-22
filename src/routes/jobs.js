@@ -5,6 +5,7 @@ import { validateJob, JOB_TYPES } from '../utils/validateJob.js';
 
 const router = Router();
 const PER_PAGE = 10;
+const MAX_PAGE = 10000; // keeps (page - 1) * PER_PAGE well inside what SQLite can handle
 const EDITABLE = ['title', 'company', 'location', 'job_type', 'description', 'salary_min', 'salary_max'];
 
 const insertJob = db.query(`
@@ -71,8 +72,8 @@ router.get('/api/jobs', (req, res) => {
   if (type !== null && !JOB_TYPES.includes(type)) {
     return res.status(400).json({ error: `type must be one of: ${JOB_TYPES.join(', ')}` });
   }
-  if (!Number.isInteger(page) || page < 1) {
-    return res.status(400).json({ error: 'page must be a whole number of 1 or more' });
+  if (!Number.isInteger(page) || page < 1 || page > MAX_PAGE) {
+    return res.status(400).json({ error: `page must be a whole number from 1 to ${MAX_PAGE}` });
   }
 
   const filters = [q, q, q, location, location, type, type];
