@@ -10,8 +10,8 @@ Built for the CodeAlpha Backend Development internship (Task 4).
 - Passwords hashed with argon2id; sign-in with a Bearer token that expires after 7 days
 - Public job list with search, filters and paging
 - Employers can post, edit and close their own jobs
-- Candidates can apply once per job and track their applications
-- Employers see the applicants for their own jobs only, and update each application's status
+- Candidates can apply once per job, optionally attach a PDF resume, and track their applications
+- Employers see the applicants for their own jobs only, download their resumes, and update each application's status
 - Nothing in the API deletes data: logout expires a session and closing a job hides it
 
 ## Tech stack
@@ -37,7 +37,7 @@ bun test
 
 ## Using the API
 
-Every request and response is JSON. Protected endpoints need the header `Authorization: Bearer <token>`, where the token comes from login. The examples below are for Git Bash.
+Requests and responses are JSON, except applying with a resume (a form upload) and downloading one (a PDF file). Protected endpoints need the header `Authorization: Bearer <token>`, where the token comes from login. The examples below are for Git Bash.
 
 ### Errors
 
@@ -46,8 +46,9 @@ Every request and response is JSON. Protected endpoints need the header `Authori
 | 400 | Invalid input, for example `{"error":"title is required (150 characters or fewer)"}` |
 | 401 | Missing, invalid or expired token |
 | 403 | Signed in, but the wrong role or not your job |
-| 404 | Job or application not found |
+| 404 | Job, application or resume not found |
 | 409 | Duplicate email, duplicate application, or the job is closed |
+| 413 | Resume is larger than 5 MB |
 
 ## Endpoints
 
@@ -62,9 +63,10 @@ Every request and response is JSON. Protected endpoints need the header `Authori
 | GET | `/api/jobs/:id` | anyone | View one job |
 | POST | `/api/jobs` | employer | Post a job |
 | PATCH | `/api/jobs/:id` | owning employer | Edit or close a job |
-| POST | `/api/jobs/:id/apply` | candidate | Apply to an open job |
+| POST | `/api/jobs/:id/apply` | candidate | Apply to an open job, with an optional PDF resume |
 | GET | `/api/applications/mine` | candidate | List my applications |
 | GET | `/api/jobs/:id/applications` | owning employer | List applicants for a job |
+| GET | `/api/applications/:id/resume` | owning employer | Download an applicant's PDF resume |
 | PATCH | `/api/applications/:id` | owning employer | Set an application's status |
 
 ### Register
@@ -178,7 +180,9 @@ curl -X PATCH http://localhost:3000/api/jobs/1 \
 
 ### Apply to a job (candidate)
 
-`cover_letter` is required (up to 5000 characters). Applying twice to the same job, or to a closed job, returns `409`.
+`cover_letter` is required (up to 5000 characters). Applying twice to the same job, or to a closed job, returns `409`. The response has `"has_resume"` to show whether a file was attached.
+
+Without a resume, send JSON:
 
 ```bash
 curl -X POST http://localhost:3000/api/jobs/1/apply \
@@ -188,8 +192,27 @@ curl -X POST http://localhost:3000/api/jobs/1/apply \
 ```
 
 ```json
-{"id":1,"job_id":1,"candidate_id":2,"cover_letter":"I have built three APIs with Bun.","status":"submitted","created_at":"2026-12-22 08:16:07"}
+{"id":1,"job_id":1,"candidate_id":2,"cover_letter":"I have built three APIs with Bun.","status":"submitted","created_at":"2026-12-22 08:16:07","has_resume":false}
 ```
+
+With a resume, send a form upload (`curl -F`) with the PDF in a field named `resume`:
+
+```bash
+curl -X POST http://localhost:3000/api/jobs/1/apply \
+  -H "Authorization: Bearer $CANDIDATE_TOKEN" \
+  -F "cover_letter=I have built three APIs with Bun." \
+  -F "resume=@cv.pdf"
+```
+
+```json
+{"id":1,"job_id":1,"candidate_id":2,"cover_letter":"I have built three APIs with Bun.","status":"submitted","created_at":"2026-12-22 08:16:07","has_resume":true}
+```
+
+Resume rules:
+
+- It must be a real PDF (the file's content is checked, not its name) and at most 5 MB.
+- A file that is not a PDF returns `400` `{"error":"The resume must be a PDF file"}`. A file over 5 MB returns `413` `{"error":"Resume is too large (5 MB maximum)"}`. A refused application saves nothing.
+- Files are saved in the `uploads/` folder under a random name, never the name you sent. The folder is ignored by git and is not served publicly.
 
 ### My applications (candidate)
 
@@ -208,8 +231,22 @@ curl http://localhost:3000/api/jobs/1/applications -H "Authorization: Bearer $TO
 ```
 
 ```json
-[{"id":1,"candidate_id":2,"candidate_name":"Ada Obi","candidate_email":"ada@example.com","cover_letter":"I have built three APIs with Bun.","status":"submitted","created_at":"2026-12-22 08:16:07"}]
+[{"id":1,"candidate_id":2,"candidate_name":"Ada Obi","candidate_email":"ada@example.com","cover_letter":"I have built three APIs with Bun.","has_resume":true,"status":"submitted","created_at":"2026-12-22 08:16:07"}]
 ```
+
+`has_resume` shows which applicants attached a file.
+
+### Download a resume (owning employer)
+
+Only the employer who posted the job can download the resume. Any other employer, and every candidate, gets `403`. An application with no resume gets `404`.
+
+```bash
+curl http://localhost:3000/api/applications/1/resume \
+  -H "Authorization: Bearer $TOKEN" \
+  -o resume.pdf
+```
+
+The response is the PDF file itself (`Content-Type: application/pdf`, sent as an attachment), saved here as `resume.pdf`.
 
 ### Update an application's status (owning employer)
 
@@ -233,11 +270,11 @@ src/
   server.js          Express app and error handling
   db.js              SQLite connection and tables
   routes/            auth.js, jobs.js, applications.js
-  utils/             auth middleware, token helpers, validation
+  utils/             auth middleware, token helpers, resume upload, validation
 tests/
   jobboard.test.js   bun test suite
 ```
 
 ## Not included
 
-CV upload, password reset, email verification and a web page.
+Password reset, email verification and a web page.
