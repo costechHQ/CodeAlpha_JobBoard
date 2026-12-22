@@ -145,7 +145,7 @@ Only open jobs are listed, newest first, 10 per page. All query parameters are o
 | `q` | Text found in the title or description |
 | `location` | Text found in the location |
 | `type` | Exact job type |
-| `page` | Page number, starting at 1 |
+| `page` | Page number from 1 to 10000 (default 1) |
 
 ```bash
 curl "http://localhost:3000/api/jobs?q=backend&location=lagos&type=full-time&page=1"
@@ -154,6 +154,8 @@ curl "http://localhost:3000/api/jobs?q=backend&location=lagos&type=full-time&pag
 ```json
 {"page":1,"per_page":10,"total":1,"jobs":[{"id":1,"employer_id":1,"title":"Backend Developer","company":"Acme","location":"Lagos","job_type":"full-time","description":"Build APIs with Bun","salary_min":300000,"salary_max":500000,"status":"open","created_at":"2026-12-22 08:16:07"}]}
 ```
+
+A bad `type` or a `page` that is not a whole number from 1 to 10000 returns `400`, for example `{"error":"page must be a whole number from 1 to 10000"}`.
 
 ### View a job
 
