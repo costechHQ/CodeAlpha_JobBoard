@@ -1,18 +1,28 @@
 import { test, expect, beforeAll, afterAll } from 'bun:test';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 let server;
 let base;
+let uploadDir;
 
 beforeAll(async () => {
   // set before importing the app: db.js opens a throwaway in-memory database
   process.env.DB_PATH = ':memory:';
+  // resumes go to a throwaway folder, never the real uploads/
+  uploadDir = mkdtempSync(join(tmpdir(), 'jobboard-test-'));
+  process.env.UPLOAD_DIR = uploadDir;
   const { default: app } = await import('../src/server.js');
   server = app.listen(0); // 0 = any free port
   await new Promise((resolve) => server.once('listening', resolve));
   base = `http://localhost:${server.address().port}`;
 });
 
-afterAll(() => server.close());
+afterAll(() => {
+  server.close();
+  rmSync(uploadDir, { recursive: true, force: true });
+});
 
 const send = (method, path, body, token) =>
   fetch(`${base}${path}`, {
@@ -228,4 +238,122 @@ test('an employer reviews applicants of their own job only', async () => {
 
   const mine = await (await send('GET', '/api/applications/mine', undefined, candidate.token)).json();
   expect(mine[0].status).toBe('shortlisted');
+});
+
+// ---------- resumes ----------
+
+const PDF_BYTES = new TextEncoder().encode('%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n');
+
+// multipart/form-data request: a cover letter plus an optional file in the "resume" field
+function applyWithFile(jobId, token, { file, filename = 'cv.pdf', type = 'application/pdf', field = 'resume' } = {}) {
+  const form = new FormData();
+  form.append('cover_letter', 'Please read my resume');
+  if (file) form.append(field, new Blob([file], { type }), filename);
+  return fetch(`${base}/api/jobs/${jobId}/apply`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  });
+}
+
+const download = (applicationId, token) => send('GET', `/api/applications/${applicationId}/resume`, undefined, token);
+
+test('a candidate can apply with a PDF, stored under a random name', async () => {
+  const employer = await signUp('employer');
+  const candidate = await signUp('candidate');
+  const job = await postJob(employer.token);
+  const filesBefore = readdirSync(uploadDir);
+
+  const res = await applyWithFile(job.id, candidate.token, { file: PDF_BYTES, filename: 'my-secret-cv.pdf' });
+  const application = await res.json();
+
+  expect(res.status).toBe(201);
+  expect(application.has_resume).toBe(true);
+  expect(application.resume_file).toBeUndefined(); // the stored name is never shown
+
+  const saved = readdirSync(uploadDir).filter((name) => !filesBefore.includes(name));
+  expect(saved).toHaveLength(1);
+  expect(saved[0]).toMatch(/^[0-9a-f-]{36}\.pdf$/);
+  expect(saved[0]).not.toContain('secret');
+
+  // the uploads folder is not reachable as a public URL
+  expect((await send('GET', `/uploads/${saved[0]}`)).status).toBe(404);
+  expect((await send('GET', `/${saved[0]}`)).status).toBe(404);
+});
+
+test('applying without a file still works', async () => {
+  const employer = await signUp('employer');
+  const job = await postJob(employer.token);
+
+  const json = await send('POST', `/api/jobs/${job.id}/apply`, { cover_letter: 'No file' }, (await signUp('candidate')).token);
+  expect(json.status).toBe(201);
+  expect((await json.json()).has_resume).toBe(false);
+
+  const form = await applyWithFile(job.id, (await signUp('candidate')).token);
+  expect(form.status).toBe(201);
+  expect((await form.json()).has_resume).toBe(false);
+});
+
+test('files that are not real PDFs are refused, whatever their name or type says', async () => {
+  const employer = await signUp('employer');
+  const candidate = await signUp('candidate');
+  const job = await postJob(employer.token);
+  const filesBefore = readdirSync(uploadDir).length;
+
+  const text = new TextEncoder().encode('just some text');
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+  for (const file of [text, png]) {
+    const res = await applyWithFile(job.id, candidate.token, { file, filename: 'resume.pdf', type: 'application/pdf' });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain('PDF');
+  }
+
+  // a wrong field name and a second file are refused too
+  expect((await applyWithFile(job.id, candidate.token, { file: PDF_BYTES, field: 'cv' })).status).toBe(400);
+
+  // nothing was saved, and the candidate can still apply properly afterwards
+  expect(readdirSync(uploadDir).length).toBe(filesBefore);
+  expect((await applyWithFile(job.id, candidate.token, { file: PDF_BYTES })).status).toBe(201);
+});
+
+test('a file over 5 MB is refused with 413 and nothing is saved', async () => {
+  const employer = await signUp('employer');
+  const candidate = await signUp('candidate');
+  const job = await postJob(employer.token);
+  const filesBefore = readdirSync(uploadDir).length;
+
+  const big = new Uint8Array(5 * 1024 * 1024 + 1);
+  big.set(PDF_BYTES); // starts like a PDF, but is too big
+  const res = await applyWithFile(job.id, candidate.token, { file: big });
+
+  expect(res.status).toBe(413);
+  expect((await res.json()).error).toContain('5 MB');
+  expect(readdirSync(uploadDir).length).toBe(filesBefore);
+});
+
+test('only the employer who owns the job can download a resume', async () => {
+  const owner = await signUp('employer');
+  const other = await signUp('employer');
+  const candidate = await signUp('candidate');
+  const job = await postJob(owner.token);
+  const withFile = await (await applyWithFile(job.id, candidate.token, { file: PDF_BYTES })).json();
+  const withoutFile = await (await applyWithFile(job.id, (await signUp('candidate')).token)).json();
+
+  const ok = await download(withFile.id, owner.token);
+  expect(ok.status).toBe(200);
+  expect(ok.headers.get('content-type')).toContain('application/pdf');
+  expect(ok.headers.get('content-disposition')).toContain('attachment');
+  expect(new Uint8Array(await ok.arrayBuffer())).toEqual(PDF_BYTES);
+
+  expect((await download(withFile.id, other.token)).status).toBe(403); // another employer
+  expect((await download(withFile.id, candidate.token)).status).toBe(403); // even the applicant
+  expect((await download(withFile.id)).status).toBe(401);
+  expect((await download(withoutFile.id, owner.token)).status).toBe(404);
+  expect((await download(999999, owner.token)).status).toBe(404);
+
+  // the applicant list tells the owner who attached a file
+  const list = await (await send('GET', `/api/jobs/${job.id}/applications`, undefined, owner.token)).json();
+  expect(list.find((a) => a.id === withFile.id).has_resume).toBe(true);
+  expect(list.find((a) => a.id === withoutFile.id).has_resume).toBe(false);
 });
