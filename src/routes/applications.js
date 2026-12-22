@@ -4,7 +4,7 @@ import { requireAuth, requireRole } from '../utils/auth.js';
 
 const router = Router();
 
-const getJob = db.query('SELECT id, status FROM jobs WHERE id = ?');
+const getJob = db.query('SELECT id, employer_id, status FROM jobs WHERE id = ?');
 const findApplication = db.query('SELECT id FROM applications WHERE job_id = ? AND candidate_id = ?');
 const insertApplication = db.query(`
   INSERT INTO applications (job_id, candidate_id, cover_letter)
@@ -51,6 +51,29 @@ const listMine = db.query(`
 
 router.get('/api/applications/mine', requireAuth, requireRole('candidate'), (req, res) => {
   res.json(listMine.all(req.user.id));
+});
+
+const listForJob = db.query(`
+  SELECT a.id, a.candidate_id, u.name AS candidate_name, u.email AS candidate_email,
+         a.cover_letter, a.status, a.created_at
+  FROM applications a
+  JOIN users u ON u.id = a.candidate_id
+  WHERE a.job_id = ?
+  ORDER BY a.created_at DESC, a.id DESC
+`);
+
+// only the employer who posted the job may see who applied
+router.get('/api/jobs/:id/applications', requireAuth, requireRole('employer'), (req, res) => {
+  const job = /^\d+$/.test(req.params.id) ? getJob.get(Number(req.params.id)) : null;
+
+  if (!job) {
+    return res.status(404).json({ error: 'Job not found' });
+  }
+  if (job.employer_id !== req.user.id) {
+    return res.status(403).json({ error: 'You can only view applications for jobs you posted' });
+  }
+
+  res.json(listForJob.all(job.id));
 });
 
 export default router;
