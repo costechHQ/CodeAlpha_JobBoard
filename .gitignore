@@ -9,6 +9,9 @@ node_modules
 *.db
 *.db-*
 
+# uploaded resumes (private: never commit them)
+uploads/
+
 # logs and coverage
 *.log
 coverage

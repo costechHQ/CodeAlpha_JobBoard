@@ -1,18 +1,23 @@
 import { Router } from 'express';
 import db from '../db.js';
+import { unlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import { requireAuth, requireRole } from '../utils/auth.js';
+import { UPLOAD_DIR, isPdf, readResume, saveResume } from '../utils/resume.js';
 
 const router = Router();
 
 const getJob = db.query('SELECT id, employer_id, status FROM jobs WHERE id = ?');
 const findApplication = db.query('SELECT id FROM applications WHERE job_id = ? AND candidate_id = ?');
 const insertApplication = db.query(`
-  INSERT INTO applications (job_id, candidate_id, cover_letter)
-  VALUES (?, ?, ?)
-  RETURNING *
+  INSERT INTO applications (job_id, candidate_id, cover_letter, resume_file)
+  VALUES (?, ?, ?, ?)
+  RETURNING id, job_id, candidate_id, cover_letter, status, created_at, resume_file IS NOT NULL AS has_resume
 `);
 
-router.post('/api/jobs/:id/apply', requireAuth, requireRole('candidate'), (req, res) => {
+// readResume runs after the role check, so only a signed-in candidate can make the server read an upload.
+// Send JSON (no resume) or multipart/form-data with cover_letter and an optional PDF in the field "resume".
+router.post('/api/jobs/:id/apply', requireAuth, requireRole('candidate'), readResume, (req, res) => {
   const job = /^\d+$/.test(req.params.id) ? getJob.get(Number(req.params.id)) : null;
 
   if (!job) {
@@ -33,10 +38,23 @@ router.post('/api/jobs/:id/apply', requireAuth, requireRole('candidate'), (req, 
     return res.status(409).json({ error: 'You have already applied to this job' });
   }
 
-  // the candidate is whoever is signed in, never taken from the request body
-  const application = insertApplication.get(job.id, req.user.id, coverLetter.trim());
+  // only now, with every other check passed, is the file looked at and saved
+  if (req.file && !isPdf(req.file.buffer)) {
+    return res.status(400).json({ error: 'The resume must be a PDF file' });
+  }
+  const resumeFile = req.file ? saveResume(req.file.buffer) : null;
 
-  res.status(201).json(application);
+  let application;
+  try {
+    // the candidate is whoever is signed in, never taken from the request body
+    application = insertApplication.get(job.id, req.user.id, coverLetter.trim(), resumeFile);
+  } catch (error) {
+    // do not leave an orphan file behind if the database refused the row
+    if (resumeFile) unlinkSync(join(UPLOAD_DIR, resumeFile));
+    throw error;
+  }
+
+  res.status(201).json({ ...application, has_resume: application.has_resume === 1 });
 });
 
 // JOIN pulls the job title and company into each row so the candidate sees what they applied for
