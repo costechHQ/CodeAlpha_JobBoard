@@ -57,11 +57,20 @@ db.run(`
     job_id INTEGER NOT NULL REFERENCES jobs(id),
     candidate_id INTEGER NOT NULL REFERENCES users(id),
     cover_letter TEXT NOT NULL,
+    resume_file TEXT,
     status TEXT NOT NULL DEFAULT 'submitted'
       CHECK (status IN ('submitted', 'reviewed', 'shortlisted', 'rejected')),
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (job_id, candidate_id)
   )
 `);
+
+// resume_file is the random name of the uploaded PDF (null = no resume).
+// CREATE TABLE IF NOT EXISTS does not change a table that already exists, so a database
+// made before this column existed gets it added here, once. Existing rows keep resume_file = NULL.
+const applicationColumns = db.query('PRAGMA table_info(applications)').all().map((column) => column.name);
+if (!applicationColumns.includes('resume_file')) {
+  db.run('ALTER TABLE applications ADD COLUMN resume_file TEXT');
+}
 
 export default db;
