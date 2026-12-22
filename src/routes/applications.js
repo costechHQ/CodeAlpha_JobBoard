@@ -76,4 +76,33 @@ router.get('/api/jobs/:id/applications', requireAuth, requireRole('employer'), (
   res.json(listForJob.all(job.id));
 });
 
+const STATUSES = ['reviewed', 'shortlisted', 'rejected'];
+
+// the JOIN gives us the job owner, so one query tells us both "does it exist" and "is it yours"
+const getApplication = db.query(`
+  SELECT a.id, j.employer_id
+  FROM applications a
+  JOIN jobs j ON j.id = a.job_id
+  WHERE a.id = ?
+`);
+const setStatus = db.query('UPDATE applications SET status = ? WHERE id = ? RETURNING *');
+
+router.patch('/api/applications/:id', requireAuth, requireRole('employer'), (req, res) => {
+  const application = /^\d+$/.test(req.params.id) ? getApplication.get(Number(req.params.id)) : null;
+
+  if (!application) {
+    return res.status(404).json({ error: 'Application not found' });
+  }
+  if (application.employer_id !== req.user.id) {
+    return res.status(403).json({ error: 'You can only update applications for jobs you posted' });
+  }
+
+  const status = req.body?.status;
+  if (!STATUSES.includes(status)) {
+    return res.status(400).json({ error: `status must be one of: ${STATUSES.join(', ')}` });
+  }
+
+  res.json(setStatus.get(status, application.id));
+});
+
 export default router;
